@@ -34,6 +34,8 @@ export const usePositions = (options: UsePositionsOptions = {}): UsePositionsRet
   } = options;
 
   const { isConnected, selectedAccount } = useWallet();
+  const accountAddress = isConnected ? (selectedAccount?.address ?? null) : null;
+  const activeKey = accountAddress ? `${networkId}:${accountAddress}` : null;
 
   // State
   const [positions, setPositions] = useState<UserPosition[]>([]);
@@ -42,45 +44,68 @@ export const usePositions = (options: UsePositionsOptions = {}): UsePositionsRet
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  const fetchingRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const inflightKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
-  // Clear data when wallet disconnects
   useEffect(() => {
-    if (!isConnected || !selectedAccount) {
-      setPositions([]);
-      setPortfolioSummary(null);
-      setLastUpdated(null);
-      setError(null);
-    }
-  }, [isConnected, selectedAccount]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      inflightKeyRef.current = null;
+    };
+  }, []);
+
+  // Invalidate in-flight fetches and clear stale data on disconnect, account switch, or network change
+  useEffect(() => {
+    requestIdRef.current += 1;
+    inflightKeyRef.current = null;
+    setPositions([]);
+    setPortfolioSummary(null);
+    setLastUpdated(null);
+    setError(null);
+    setLoading(false);
+  }, [activeKey]);
 
   // Fetch positions function
   const fetchPositions = useCallback(async () => {
-    if (!isConnected || !selectedAccount || fetchingRef.current) {
+    if (!accountAddress || !activeKey || inflightKeyRef.current === activeKey) {
       return;
     }
 
-    fetchingRef.current = true;
+    const requestId = ++requestIdRef.current;
+    inflightKeyRef.current = activeKey;
     setLoading(true);
     setError(null);
 
     try {
       const service = await positionService(networkId);
-      const positions = await service.getAllPositions(selectedAccount.address);
-      const summary = service.calculatePortfolioSummary(positions);
+      const nextPositions = await service.getAllPositions(accountAddress);
 
-      setPositions(positions);
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
+
+      const summary = service.calculatePortfolioSummary(nextPositions);
+
+      setPositions(nextPositions);
       setPortfolioSummary(summary);
       setLastUpdated(new Date());
     } catch (err) {
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
       const errorMessage = err instanceof Error ? err.message : 'Failed to fetch positions';
       setError(errorMessage);
       console.error('Position fetch error:', err);
     } finally {
-      fetchingRef.current = false;
-      setLoading(false);
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        inflightKeyRef.current = null;
+        setLoading(false);
+      }
     }
-  }, [isConnected, selectedAccount, networkId]);
+  }, [accountAddress, activeKey, networkId]);
 
   // Fetch on mount and account change
   useEffect(() => {
@@ -89,7 +114,7 @@ export const usePositions = (options: UsePositionsOptions = {}): UsePositionsRet
 
   // Auto-refresh interval
   useEffect(() => {
-    if (!refreshInterval || refreshInterval <= 0 || !isConnected || !selectedAccount) {
+    if (!refreshInterval || refreshInterval <= 0 || !activeKey) {
       return;
     }
 
@@ -98,7 +123,7 @@ export const usePositions = (options: UsePositionsOptions = {}): UsePositionsRet
     }, refreshInterval);
 
     return () => clearInterval(interval);
-  }, [refreshInterval, isConnected, selectedAccount, fetchPositions]);
+  }, [refreshInterval, activeKey, fetchPositions]);
 
   // Clear error function
   const clearError = useCallback(() => {
@@ -135,33 +160,65 @@ export const usePositions = (options: UsePositionsOptions = {}): UsePositionsRet
 export const useOperatorPosition = (operatorId: string, options: UsePositionsOptions = {}) => {
   const { networkId = config.network.defaultNetworkId } = options;
   const { isConnected, selectedAccount } = useWallet();
+  const accountAddress = isConnected ? (selectedAccount?.address ?? null) : null;
 
   const [position, setPosition] = useState<UserPosition | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    requestIdRef.current += 1;
+    setPosition(null);
+    setError(null);
+    setLoading(false);
+  }, [accountAddress, operatorId, networkId]);
+
   const fetchPosition = useCallback(async () => {
-    if (!operatorId || !isConnected || !selectedAccount) {
+    if (!operatorId || !accountAddress) {
+      requestIdRef.current += 1;
       setPosition(null);
+      setError(null);
+      setLoading(false);
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
 
     try {
       const service = await positionService(networkId);
-      const result = await service.getPositionByOperator(selectedAccount.address, operatorId);
+      const result = await service.getPositionByOperator(accountAddress, operatorId);
+
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
 
       setPosition(result);
     } catch (err) {
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
       const errorMessage = err instanceof Error ? err.message : 'Failed to fetch position';
       setError(errorMessage);
       console.error('Single position fetch error:', err);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [isConnected, selectedAccount, operatorId, networkId]);
+  }, [accountAddress, operatorId, networkId]);
 
   useEffect(() => {
     fetchPosition();

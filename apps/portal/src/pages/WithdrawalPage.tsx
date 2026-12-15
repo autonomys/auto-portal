@@ -6,6 +6,7 @@ import { TransactionSuccess } from '@/components/transaction';
 import { WithdrawalForm, OperatorSummary } from '@/components/staking';
 import { useOperators } from '@/hooks/use-operators';
 import { usePositions } from '@/hooks/use-positions';
+import { useWallet } from '@/hooks/use-wallet';
 import { formatAI3 } from '@/lib/formatting';
 import type { Operator } from '@/types/operator';
 import type { UserPosition } from '@/types/position';
@@ -13,6 +14,8 @@ import type { UserPosition } from '@/types/position';
 export const WithdrawalPage: React.FC = () => {
   const { operatorId } = useParams<{ operatorId: string }>();
   const navigate = useNavigate();
+  const { isConnected, selectedAccount } = useWallet();
+  const accountAddress = isConnected ? (selectedAccount?.address ?? null) : null;
   const { allOperators: operators, loading: operatorsLoading } = useOperators();
   const { positions, loading: positionsLoading } = usePositions();
 
@@ -30,6 +33,10 @@ export const WithdrawalPage: React.FC = () => {
       }
     }
   }, [operators, operatorId]);
+
+  useEffect(() => {
+    setPosition(null);
+  }, [accountAddress, operatorId]);
 
   useEffect(() => {
     if (positions.length > 0 && operatorId) {
